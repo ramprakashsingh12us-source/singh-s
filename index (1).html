@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Singh's</title>
+<style>
+body{margin:0;background:#fff;color:#0f4d2a;font:16px/1.5 system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+.card,form{background:#effdf0;border-radius:28px;padding:16px;margin:0 0 18px;box-shadow:7px 9px 20px #168c4633,inset -5px -6px 12px #168c4626}
+form{display:grid;gap:10px}
+button{border:0;border-radius:20px;padding:12px 16px;font:600 1rem system-ui;background:#7ee08a;color:#0b3d20;box-shadow:4px 6px 12px #168c4640,inset -4px -5px 8px #0a6e3240}
+input{font:inherit;border:0;border-radius:16px;padding:12px;background:#fff;box-shadow:inset 3px 4px 8px #168c4633}
+nav{display:flex;gap:8px;margin-bottom:16px}nav button{flex:1}
+img{width:100%;border-radius:20px}p{overflow-wrap:anywhere}[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+<h1>Singh's</h1>
+<p id="msg" role="status">Loading…</p>
+<button id="login" hidden>Sign in with Google</button>
+<div id="app" hidden>
+<div class="card" id="notice" hidden></div>
+<div id="admin" hidden><form id="announce"><input name="text" placeholder="Announcement" required><button>Post announcement</button></form><div id="requests"></div></div>
+<nav><button data-v="photos">Photos</button><button data-v="family">Family</button><button data-v="events">Events</button></nav>
+<form id="form"></form><div id="list"></div>
+</div>
+<button id="logout" hidden>Sign out</button>
+</main>
+<script type="module">
+const V='https://www.gstatic.com/firebasejs/13.4.0/firebase-';
+const {initializeApp}=await import(V+'app.js');
+const A=await import(V+'auth.js'),F=await import(V+'firestore.js');
+
+// 1. Paste your own Firebase config and admin Gmail here
+const config={apiKey:"PASTE",authDomain:"PASTE",projectId:"PASTE",appId:"PASTE"};
+const ADMIN="you@gmail.com";
+
+const app=initializeApp(config),auth=A.getAuth(app),db=F.getFirestore(app);
+const $=s=>document.querySelector(s);
+const fields={photos:[['title','Caption'],['file','Photo','file']],family:[['title','Name'],['info','Relation and birthday'],['phone','Phone number','tel']],events:[['title','Event name'],['date','Date','date'],['info','Place and details']]};
+let view='photos',isAdmin=false,stops=[],stopList;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text)e.textContent=text;if(cls)e.className=cls;return e};
+const fail=e=>$('#msg').textContent='Something went wrong: '+e.message;
+const button=(text,fn)=>{const b=el('button',text);b.type='button';b.onclick=()=>fn().catch(fail);return b};
+
+function show(v){
+  view=v;const f=$('#form');f.replaceChildren();
+  for(const [name,label,type='text'] of fields[v]){const i=el('input');i.name=name;i.type=type;i.placeholder=label;i.setAttribute('aria-label',label);i.required=name==='title'||type==='file'||type==='date';if(type==='file')i.accept='image/*';f.append(i)}
+  f.append(el('button','Add'));
+  stopList?.();
+  stopList=F.onSnapshot(F.query(F.collection(db,v),F.orderBy('at','desc')),s=>{
+    $('#list').replaceChildren(...s.docs.map(d=>{const r=d.data(),c=el('div','','card');
+      if(r.image){const i=el('img');i.src=r.image;i.alt=r.title;c.append(i)}
+      for(const k of ['title','date','info','phone'])if(r[k])c.append(el('p',r[k]));
+      if(isAdmin)c.append(button('Delete',async()=>{if(confirm('Delete this?'))await F.deleteDoc(d.ref)}));
+      return c}));
+  },fail);
+}
+async function shrink(file){
+  const b=await createImageBitmap(file),s=Math.min(1,1000/Math.max(b.width,b.height)),c=document.createElement('canvas');
+  c.width=b.width*s;c.height=b.height*s;c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+  return c.toDataURL('image/jpeg',.7);
+}
+$('#form').onsubmit=async e=>{e.preventDefault();const f=e.target,v=view,btn=f.querySelector('button');btn.disabled=true;
+  try{const row={at:Date.now(),by:auth.currentUser.uid};
+    for(const i of f.querySelectorAll('input'))if(i.type==='file')row.image=await shrink(i.files[0]);else row[i.name]=i.value.trim();
+    await F.addDoc(F.collection(db,v),row);f.reset()}catch(x){fail(x)}
+  btn.disabled=false};
+$('#announce').onsubmit=e=>{e.preventDefault();F.setDoc(F.doc(db,'notice','current'),{text:e.target.text.value}).then(()=>e.target.reset(),fail)};
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>show(b.dataset.v));
+$('#login').onclick=()=>A.signInWithPopup(auth,new A.GoogleAuthProvider()).catch(fail);
+$('#logout').onclick=()=>A.signOut(auth);
+
+function open(){
+  $('#msg').textContent='';$('#app').hidden=false;$('#admin').hidden=!isAdmin;show('photos');
+  stops.push(F.onSnapshot(F.doc(db,'notice','current'),s=>{$('#notice').textContent=s.data()?.text||'';$('#notice').hidden=!s.data()?.text},fail));
+  if(isAdmin)stops.push(F.onSnapshot(F.query(F.collection(db,'users'),F.where('approved','==',false)),s=>{
+    $('#requests').replaceChildren(...s.docs.map(d=>{const c=el('div','','card');c.append(el('p',d.data().name+' ('+d.data().email+') wants to join'),button('Approve',()=>F.updateDoc(d.ref,{approved:true})));return c}))},fail));
+}
+A.onAuthStateChanged(auth,async user=>{
+  stops.forEach(s=>s());stops=[];stopList?.();$('#app').hidden=true;
+  $('#login').hidden=!!user;$('#logout').hidden=!user;
+  if(!user){$('#msg').textContent='Sign in to join the family.';return}
+  try{
+    isAdmin=user.email===ADMIN;
+    if(isAdmin){open();return}
+    const ref=F.doc(db,'users',user.uid);
+    if(!(await F.getDoc(ref)).exists())await F.setDoc(ref,{name:user.displayName||'',email:user.email,approved:false});
+    let opened=false;
+    stops.push(F.onSnapshot(ref,s=>{if(s.data()?.approved){if(!opened){opened=true;open()}}else $('#msg').textContent='Waiting for the admin to approve you.'},fail));
+  }catch(x){fail(x)}
+});
+</script>
+</body>
+</html>

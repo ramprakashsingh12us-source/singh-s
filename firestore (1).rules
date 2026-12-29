@@ -1,0 +1,31 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Change to the same Gmail as ADMIN in index.html
+    function admin() {
+      return request.auth != null && request.auth.token.email_verified
+        && request.auth.token.email == 'you@gmail.com';
+    }
+    function member() {
+      return admin() || (request.auth != null &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approved == true);
+    }
+    match /users/{uid} {
+      allow read: if admin() || (request.auth != null && request.auth.uid == uid);
+      allow create: if request.auth != null && request.auth.uid == uid
+        && request.resource.data.approved == false
+        && request.resource.data.email == request.auth.token.email;
+      allow update, delete: if admin();
+    }
+    match /notice/{id} {
+      allow read: if member();
+      allow write: if admin();
+    }
+    match /{section}/{id} {
+      allow read: if section in ['photos','family','events'] && member();
+      allow create: if section in ['photos','family','events'] && member()
+        && request.resource.data.by == request.auth.uid;
+      allow delete: if section in ['photos','family','events'] && admin();
+    }
+  }
+}
